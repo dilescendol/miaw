@@ -1,0 +1,3 @@
+# Local secret + rendered output. Never commit.
+.bearer-token
+deploy/Caddyfile

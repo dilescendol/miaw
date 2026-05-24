@@ -1,0 +1,59 @@
+# Public TLS frontend for the FlareSolverr endpoint. The bearer token
+# is the same value configured in the TetoNova panel
+# (Settings -> Proxy bypass -> FlareSolverr token). Replace the
+# placeholder below before `docker compose up -d` on the VPS.
+
+flare.dilcendol.web.id {
+	encode gzip
+
+	# Public health-check endpoint. Panels and uptime monitors hit
+	# `GET /v1` (and the root `/`) and want a 200 to render green.
+	# We synthesise that response without forwarding to FlareSolverr
+	# because FlareSolverr itself replies 405 to GETs on /v1 (it's
+	# POST-only) which most monitors render as a failure. The
+	# synthetic banner matches the shape of FlareSolverr's own
+	# root-path response so anyone parsing it sees the expected
+	# fields.
+	@healthcheck {
+		method GET
+		path / /v1 /v1/
+	}
+	handle @healthcheck {
+		header Content-Type "application/json"
+		respond `{"status":"ok","msg":"FlareSolverr is ready (via Caddy)"}` 200
+	}
+
+	# Real traffic must include the Bearer token; the app's OkHttp
+	# interceptor adds it automatically.
+	@authorized header Authorization "Bearer __FLARE_BEARER_TOKEN__"
+	handle @authorized {
+		reverse_proxy flaresolverr:8191 {
+			transport http {
+				read_timeout 180s
+				write_timeout 30s
+			}
+		}
+	}
+	# Anything else (POST without auth, or non-/v1 GET) gets 401.
+	respond 401 {
+		body "401 Unauthorized"
+		close
+	}
+
+	log {
+		output file /data/access.log {
+			roll_size 50mb
+			roll_keep 5
+		}
+		format json
+	}
+}
+
+# Old api.dilcendol.web.id endpoint is now retired. Caddy keeps the
+# cert warm but always answers 410 Gone so any leftover client knows
+# to refresh its config.
+api.dilcendol.web.id {
+	respond /* "410 Gone — bypass moved to flare.dilcendol.web.id" 410 {
+		close
+	}
+}

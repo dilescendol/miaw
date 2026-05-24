@@ -1,0 +1,85 @@
+services:
+  # SOCKS5 proxy. Used by the OkHttp network stack in the Android app
+  # (Android WebView can't speak SOCKS5 directly, hence the second
+  # tinyproxy service for that path). The image bakes a default config
+  # that allows any IP and any auth method, so we mount our own
+  # restrictive config that requires NO username (the app sends none)
+  # but enforces connection-rate limits via iptables/connlimit at the
+  # host level (see deploy/firewall.sh).
+  dante:
+    image: vimagick/dante
+    container_name: tn-dante
+    restart: unless-stopped
+    ports:
+      # The app's panel default. Bind only on the public iface; the
+      # ufw rules below restrict who can reach it.
+      - "47129:1080"
+    volumes:
+      - ./deploy/sockd.conf:/etc/sockd.conf:ro
+    networks:
+      - tn-bypass
+
+  # HTTP CONNECT proxy for the Android WebView path (because
+  # androidx.webkit.ProxyController can only set HTTP/HTTPS proxies).
+  tinyproxy:
+    image: monokal/tinyproxy:latest
+    container_name: tn-tinyproxy
+    restart: unless-stopped
+    command: ["ANY"]
+    ports:
+      - "47130:8888"
+    networks:
+      - tn-bypass
+
+  # FlareSolverr does the actual Cloudflare/SafeLine challenge solving
+  # for the in-app gate. We don't expose it directly; Caddy reverse-
+  # proxies https://flare.dilcendol.web.id/v1 to this container, with
+  # a Bearer-token check to keep random scrapers out.
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: tn-flaresolverr
+    restart: unless-stopped
+    environment:
+      LOG_LEVEL: info
+      LOG_HTML: "false"
+      CAPTCHA_SOLVER: none
+      TZ: Asia/Jakarta
+    expose:
+      - "8191"
+    deploy:
+      resources:
+        limits:
+          memory: 1000m
+    shm_size: 256m
+    networks:
+      - tn-bypass
+
+  # Public-facing TLS terminator. Issues a Let's Encrypt cert for the
+  # flare subdomain (DNS-only mode in Cloudflare so the ACME HTTP-01
+  # challenge resolves to this box). Volumes carry over from the old
+  # /opt/tn-api compose project so we don't have to re-issue certs.
+  caddy:
+    image: caddy:2-alpine
+    container_name: tn-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - tn-api_caddy_data:/data
+      - tn-api_caddy_config:/config
+    depends_on:
+      - flaresolverr
+    networks:
+      - tn-bypass
+
+networks:
+  tn-bypass:
+    driver: bridge
+
+volumes:
+  tn-api_caddy_data:
+    external: true
+  tn-api_caddy_config:
+    external: true
